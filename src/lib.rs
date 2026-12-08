@@ -9,30 +9,33 @@ use topcoat::router::tower::TowerLayer;
 use chrono::{Duration, Utc};
 use openidconnect::{
     AccessToken, Audience, AuthUrl, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
-    EndUserEmail, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeySetUrl, Nonce,
-    ResponseTypes, StandardClaims, StandardTokenResponse, SubjectIdentifier, TokenUrl,
+    EndUserEmail, EndUserUsername, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeyId,
+    JsonWebKeySetUrl, Nonce, ResponseTypes, Scope, StandardClaims, StandardTokenResponse,
+    SubjectIdentifier, TokenUrl, UserInfoUrl,
     core::{
-        CoreGenderClaim, CoreJsonWebKey, CoreJsonWebKeySet, CoreJsonWebKeyType,
-        CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
-        CoreResponseType, CoreRsaPrivateSigningKey, CoreSubjectIdentifierType, CoreTokenType,
+        CoreClaimName, CoreClientAuthMethod, CoreGenderClaim, CoreJsonWebKey, CoreJsonWebKeySet,
+        CoreJsonWebKeyType, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
+        CoreProviderMetadata, CoreResponseType, CoreRsaPrivateSigningKey,
+        CoreSubjectIdentifierType, CoreTokenType,
     },
 };
-use serde::{Deserialize, Serialize, ser::SerializeMap};
+use serde::{Deserialize, Serialize, de::DeserializeOwned, ser::SerializeMap};
 use tokio::sync::Mutex;
 use topcoat::{
     context::{Cx, app_context},
     router::{
         Router, StatusCode,
         content::{Form, Json},
-        error::{SeeOther, see_other},
-        query_params, route,
+        route,
     },
 };
 
 use crate::settings::PerUserSettings;
 
+mod authorize;
 mod form;
 pub mod settings;
+mod userinfo;
 
 struct InnerState {
     settings: settings::Settings,
@@ -114,19 +117,33 @@ async fn set_settings(
 }
 
 #[route(POST "/token")]
-async fn token_handler(cx: &Cx, f: Form<TokenRequest>) -> topcoat::Result<Json<MyTokenResponse>> {
+async fn token_handler(
+    cx: &Cx,
+    Form(token_request): Form<TokenRequest>,
+) -> topcoat::Result<(StatusCode, Json<serde_json::Value>)> {
     let state: &State = app_context(cx);
 
-    Ok(token_handler_int(state, f).await.unwrap())
+    match token_handler_int(state, token_request).await {
+        Ok(response) => Ok((StatusCode::OK, Json(serde_json::to_value(response)?))),
+        Err(TokenError(error, description)) => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": error, "error_description": description })),
+        )),
+    }
 }
 
+/// An error response from the token endpoint (RFC 6749 section 5.2): the code and a description.
+struct TokenError(&'static str, &'static str);
+
+/// Only what moidc reads: it doesn't check the client, the redirect_uri or PKCE.
 #[derive(Debug, Deserialize)]
 struct TokenRequest {
-    code: String,
-    code_verifier: Option<String>,
+    code: Option<String>,
     grant_type: Option<String>,
-    redirect_uri: Option<String>,
 }
+
+/// How long an access token works at the userinfo endpoint.
+const ACCESS_TOKEN_LIFETIME: Duration = Duration::hours(1);
 
 #[derive(Debug, Deserialize)]
 struct MyAdditionalClaims {
@@ -182,164 +199,176 @@ fn stable_subject(email: &str) -> SubjectIdentifier {
     )
 }
 
-#[tracing::instrument(skip(state))]
-async fn token_handler_int(
-    state: &State,
-    Form(token_request): Form<TokenRequest>,
-) -> anyhow::Result<Json<MyTokenResponse>> {
-    let secret_document = state
-        .rsa_private_key()
-        .await
-        .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap();
+/// The `kid` of moidc's signing key: derived from the key, so it changes when the key does.
+fn key_id(key: &RsaPrivateKey) -> JsonWebKeyId {
+    JsonWebKeyId::new(
+        uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, &key.n().to_bytes_be())
+            .as_hyphenated()
+            .to_string(),
+    )
+}
 
-    let base_url = state.base_url().await;
+type MyStandardClaims = StandardClaims<CoreGenderClaim>;
 
-    let code_state = CodeState::from_url_query_parameter(&token_request.code);
-
-    let access_token = AccessToken::new("some_secret".to_string());
-
-    let email = code_state.user_to_log_in;
-    let (first, domain) = email.split_once('@').unwrap();
+/// The claims moidc knows about a user, shared by the ID token and the userinfo endpoint.
+///
+/// `login_hint` is what the user logged in with. A `+...` suffix is stripped for the email (and
+/// so for `sub`), and each `+g.<name>` part adds the group `<name>` on top of the groups from the
+/// per-user settings.
+async fn user_claims(state: &State, login_hint: &str) -> (MyStandardClaims, MyAdditionalClaims) {
+    let (first, domain) = login_hint.split_once('@').unwrap_or((login_hint, ""));
     let (normal_email, additional_things) = first.split_once('+').unwrap_or((first, ""));
-    let reconstructed_email = format!("{}@{}", normal_email, domain);
+    let email = format!("{}@{}", normal_email, domain);
     let mut groups = state
         .per_user_settings()
         .await
-        .get(&reconstructed_email)
+        .get(&email)
         .map(|pus| pus.groups.clone())
-        .unwrap_or(vec![]);
+        .unwrap_or_default();
     for additional in additional_things.split('+') {
         if let Some(group_name) = additional.strip_prefix("g.") {
             groups.push(group_name.to_string());
         }
     }
 
+    let standard_claims = StandardClaims::new(stable_subject(&email))
+        .set_preferred_username(Some(EndUserUsername::new(email.clone())))
+        .set_email(Some(EndUserEmail::new(email)))
+        .set_email_verified(Some(true));
+    (standard_claims, MyAdditionalClaims { groups })
+}
+
+/// Encode a value as base64url JSON: how moidc keeps codes and access tokens stateless.
+fn encode_state(value: &impl Serialize) -> String {
+    use base64::prelude::*;
+    BASE64_URL_SAFE.encode(serde_json::to_string(value).unwrap())
+}
+
+/// The reverse of [`encode_state`]. `None` if `s` isn't something moidc handed out.
+fn decode_state<T: DeserializeOwned>(s: &str) -> Option<T> {
+    use base64::prelude::*;
+    let bytes = BASE64_URL_SAFE.decode(s).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// What an access token carries, so the userinfo endpoint needs no server-side state.
+///
+/// Like codes, access tokens are unsigned: moidc does no real authentication anyway.
+#[derive(Debug, Serialize, Deserialize)]
+struct AccessTokenState {
+    user_to_log_in: String,
+    client_id: String,
+    /// When the token stops working, in seconds since the epoch.
+    exp: i64,
+}
+
+impl AccessTokenState {
+    fn encode(&self) -> String {
+        encode_state(self)
+    }
+
+    fn decode(s: &str) -> Option<Self> {
+        decode_state(s)
+    }
+}
+
+#[tracing::instrument(skip(state))]
+async fn token_handler_int(
+    state: &State,
+    token_request: TokenRequest,
+) -> Result<MyTokenResponse, TokenError> {
+    match token_request.grant_type.as_deref() {
+        Some("authorization_code") => {}
+        None => return Err(TokenError("invalid_request", "grant_type is missing")),
+        Some(_) => {
+            return Err(TokenError(
+                "unsupported_grant_type",
+                "moidc only supports the authorization_code grant",
+            ));
+        }
+    }
+    let Some(code) = token_request.code else {
+        return Err(TokenError("invalid_request", "code is missing"));
+    };
+    let Some(code_state) = CodeState::from_url_query_parameter(&code) else {
+        return Err(TokenError("invalid_grant", "code was not issued by moidc"));
+    };
+
+    let rsa_private_key = state.rsa_private_key().await;
+    let secret_document = rsa_private_key
+        .to_pkcs1_pem(rsa::pkcs8::LineEnding::LF)
+        .unwrap();
+
+    let base_url = state.base_url().await;
+
+    let access_token = AccessToken::new(
+        AccessTokenState {
+            user_to_log_in: code_state.user_to_log_in.clone(),
+            client_id: code_state.client_id.clone(),
+            exp: (Utc::now() + ACCESS_TOKEN_LIFETIME).timestamp(),
+        }
+        .encode(),
+    );
+
+    let (standard_claims, additional_claims) = user_claims(state, &code_state.user_to_log_in).await;
+
     let token_claims = MyIdTokenClaims::new(
         IssuerUrl::from_url(base_url.clone()),
         vec![Audience::new(code_state.client_id)],
         Utc::now() + Duration::seconds(300),
         Utc::now(),
-        StandardClaims::new(stable_subject(&reconstructed_email))
-            .set_email(Some(EndUserEmail::new(reconstructed_email)))
-            .set_email_verified(Some(true)),
-        MyAdditionalClaims { groups },
+        standard_claims,
+        additional_claims,
     );
 
-    let token_claims = token_claims.set_nonce(Some(Nonce::new(code_state.nonce)));
+    let token_claims = token_claims
+        .set_nonce(code_state.nonce.map(Nonce::new))
+        .set_auth_time(chrono::DateTime::from_timestamp(code_state.auth_time, 0));
 
     let id_token = MyIdToken::new(
         token_claims,
-        &CoreRsaPrivateSigningKey::from_pem(&secret_document, None)
+        &CoreRsaPrivateSigningKey::from_pem(&secret_document, Some(key_id(&rsa_private_key)))
             .expect("Invalid RSA private key"),
         CoreJwsSigningAlgorithm::RsaSsaPssSha256,
         Some(&access_token),
-        Some(&openidconnect::AuthorizationCode::new(token_request.code)),
-    )?;
+        Some(&openidconnect::AuthorizationCode::new(code)),
+    )
+    .expect("signing the ID token failed");
 
-    let token_response = MyTokenResponse::new(
+    let mut token_response = MyTokenResponse::new(
         access_token,
         CoreTokenType::Bearer,
         MyIdTokenFields::new(Some(id_token), EmptyExtraTokenFields {}),
     );
+    token_response.set_expires_in(ACCESS_TOKEN_LIFETIME.to_std().ok().as_ref());
 
     tracing::warn!(?token_response, "Sending the token response!");
 
-    Ok(Json(token_response))
+    Ok(token_response)
 }
 
-#[query_params(error = bad_request)]
-#[derive(Debug, Clone)]
-struct AuthorizeQuery {
-    response_type: String,
-    client_id: String,
-    state: String,
-    code_challenge: Option<String>,
-    code_challenge_method: Option<String>,
-    redirect_uri: String,
-    scope: String,
-    nonce: String,
-    login_hint: Option<String>,
-}
-
-impl AuthorizeQuery {
-    fn into_hashmap(self) -> HashMap<&'static str, String> {
-        let mut h = HashMap::new();
-        h.insert("response_type", self.response_type);
-        h.insert("client_id", self.client_id);
-        h.insert("state", self.state);
-        if let Some(code_challenge) = self.code_challenge {
-            h.insert("code_challenge", code_challenge);
-        }
-        if let Some(code_challenge_method) = self.code_challenge_method {
-            h.insert("code_challenge_method", code_challenge_method);
-        }
-        h.insert("redirect_uri", self.redirect_uri);
-        h.insert("scope", self.scope);
-        h.insert("nonce", self.nonce);
-        if let Some(login_hint) = self.login_hint {
-            h.insert("login_hint", login_hint);
-        }
-        h
-    }
-}
-
+/// What a code carries, so the token endpoint needs no server-side state.
+///
+/// Because nothing is stored, moidc can't notice a code being used twice: the conformance suite's
+/// code reuse tests are expected to fail (see `conformance/expected-failures.json`).
 #[derive(Debug, Serialize, Deserialize)]
 struct CodeState {
-    nonce: String,
+    nonce: Option<String>,
     user_to_log_in: String,
     client_id: String,
+    /// When the user logged in, in seconds since the epoch: the ID token's `auth_time`.
+    #[serde(default)]
+    auth_time: i64,
 }
 
 impl CodeState {
-    fn from_url_query_parameter(s: &str) -> Self {
-        use base64::prelude::*;
-        let b = BASE64_URL_SAFE.decode(s).unwrap();
-        let s = String::from_utf8(b).unwrap();
-        serde_json::from_str(&s).unwrap()
+    fn from_url_query_parameter(s: &str) -> Option<Self> {
+        decode_state(s)
     }
 
     fn to_url_query_parameter(&self) -> String {
-        let json = serde_json::to_string(&self).unwrap();
-        use base64::prelude::*;
-        let b = BASE64_URL_SAFE.encode(json.as_bytes());
-        b
+        encode_state(self)
     }
-}
-
-#[tracing::instrument(skip_all)]
-#[route(GET "/authorize")]
-async fn authorize(cx: &Cx) -> topcoat::Result<SeeOther> {
-    let state: &State = app_context(cx);
-    let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
-    // Do something and redirect back, with a code!
-    // In order to be stateless, we must pass some state along here, so we can
-    // give a proper response once they call to exchange the token for proper idtoken etc.
-    // * Nonce
-    // * The login_hint user we're logging in
-    // * Code challenge method?
-
-    // We must also pass along some state back immediately here:
-    // * State
-    let Some(login_hint) = auth.login_hint else {
-        let hm = auth.into_hashmap();
-        let mut url = state.base_url().await.join("form").unwrap();
-
-        for (k, v) in hm {
-            url.query_pairs_mut().append_pair(k, &v);
-        }
-        return Ok(see_other(url));
-    };
-    let code = CodeState {
-        nonce: auth.nonce,
-        user_to_log_in: login_hint,
-        client_id: auth.client_id,
-    }
-    .to_url_query_parameter();
-    Ok(see_other(format!(
-        "{}?state={}&code={}&session_state=1234",
-        auth.redirect_uri, auth.state, code
-    )))
 }
 
 #[route(GET "/.well-known/jwks")]
@@ -350,7 +379,7 @@ async fn jwks(cx: &Cx) -> topcoat::Result<Json<CoreJsonWebKeySet>> {
     let key = CoreJsonWebKey::new_rsa(
         rsa_private.n().to_bytes_be(),
         rsa_private.e().to_bytes_be(),
-        None,
+        Some(key_id(&rsa_private)),
     );
 
     let jwks = CoreJsonWebKeySet::new(vec![key]);
@@ -385,7 +414,30 @@ async fn inner_well_known_openid_configuration(
         EmptyAdditionalProviderMetadata {},
     )
     // Specify the token endpoint (required for the code flow).
-    .set_token_endpoint(Some(TokenUrl::from_url(base_url.join("token")?)));
+    .set_token_endpoint(Some(TokenUrl::from_url(base_url.join("token")?)))
+    .set_userinfo_endpoint(Some(UserInfoUrl::from_url(base_url.join("userinfo")?)))
+    .set_scopes_supported(Some(
+        ["openid", "email", "profile"]
+            .map(|s| Scope::new(s.to_string()))
+            .to_vec(),
+    ))
+    .set_request_parameter_supported(Some(false))
+    .set_request_uri_parameter_supported(Some(false))
+    .set_token_endpoint_auth_methods_supported(Some(vec![
+        CoreClientAuthMethod::ClientSecretBasic,
+        CoreClientAuthMethod::ClientSecretPost,
+    ]))
+    .set_claims_supported(Some(
+        [
+            "sub",
+            "email",
+            "email_verified",
+            "preferred_username",
+            "groups",
+        ]
+        .map(|c| CoreClaimName::new(c.to_string()))
+        .to_vec(),
+    ));
 
     Ok(Json(provider_metadata))
 }

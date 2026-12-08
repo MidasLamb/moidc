@@ -1,0 +1,12 @@
+# Added on top of docker-compose.yml in GitHub Actions (see .github/workflows/ci.yaml): keeps
+# moidc's Docker layers in the GitHub Actions cache, so CI only recompiles the dependencies when
+# Cargo.toml or Cargo.lock change. Not for local use: the default Docker builder can't export a
+# cache, and the gha cache only exists inside Actions.
+services:
+  moidc:
+    build:
+      cache_from:
+        - type=gha,scope=moidc-conformance
+      cache_to:
+        # mode=max also caches the builder stage, which is where the dependencies are compiled.
+        - type=gha,scope=moidc-conformance,mode=max

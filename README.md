@@ -13,6 +13,27 @@ SINCE THERE IS NO ACTUAL AUTHENTICATION HAPPENING.
 # Features
 * passwordless logins
 * will redirect immediately if `login_hint` is provided
+* reuses the current session with `prompt=none`, for silent logins
+
+# Reusing a session with `prompt=none`
+Every login, through the form or with a `login_hint`, also sets a `moidc_session` cookie in the
+browser. An authorization request with `prompt=none` uses that cookie to log the same user in again
+without showing the form: moidc redirects straight back to your `redirect_uri` with a code. This is
+how silent logins work, for example renewing tokens in a hidden iframe or checking whether the user
+is still logged in.
+
+```
+http://localhost:3000/authorize?response_type=code&client_id=my-app&redirect_uri=http://localhost:8080/callback&scope=openid&state=xyz&prompt=none
+```
+
+- The ID token keeps the `auth_time` of the original login, since the user didn't log in again.
+- If the browser has no session, moidc redirects back with `error=login_required` (and your
+  `state`) instead of showing the form, as the spec requires.
+- A `login_hint` takes precedence: `prompt=none&login_hint=bob@example.com` logs in as bob.
+- Without `prompt=none`, a request with no `login_hint` still shows the form, so switching users
+  works as before.
+- The session lives only in the cookie: moidc itself stays stateless. There's no logout endpoint,
+  so clear the cookie to end the session.
 
 # Running
 ## Configuration
@@ -32,3 +53,20 @@ services:
       - MOIDC_PORT=3000 # The port on which the OIDC server should listen
 ```
 
+
+# Conformance testing
+`conformance/run.sh` runs the [OpenID Foundation conformance suite](https://gitlab.com/openid/conformance-suite)'s
+Basic OP certification plan against moidc, all in Docker:
+
+```sh
+./conformance/run.sh          # run the plan, then stop the containers
+KEEP=1 ./conformance/run.sh   # keep them running to browse the results at https://localhost.emobix.co.uk:8443
+```
+
+It uses static clients and fills in moidc's login form automatically. The suite version is
+pinned in `conformance/docker-compose.yml` and `run.sh` (`SUITE_TAG`).
+
+The run passes when every result is either a pass or listed, with the reason, in
+`conformance/expected-failures.json` or `conformance/expected-skips.json`. Those cover what moidc
+leaves out on purpose: it keeps no state (so it can't detect a reused code), does no client or
+redirect_uri checks, and only knows a user's email.

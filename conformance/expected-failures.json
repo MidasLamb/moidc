@@ -1,0 +1,155 @@
+[
+    {
+        "test-name": "oidcc-codereuse",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Attempting reuse of authorization code",
+        "condition": "ServerAllowedReusingAuthorizationCode",
+        "expected-result": "warning",
+        "comment": "moidc is stateless: a code is the encoded login itself (CodeState) and nothing is stored, so moidc cannot tell that a code was already exchanged. Detecting reuse would need a store of used codes."
+    },
+    {
+        "test-name": "oidcc-codereuse-30seconds",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Attempting reuse of authorization code",
+        "condition": "CheckTokenEndpointHttpStatus400",
+        "expected-result": "failure",
+        "comment": "moidc is stateless: a code is the encoded login itself (CodeState) and nothing is stored, so moidc cannot tell that a code was already exchanged. Detecting reuse would need a store of used codes."
+    },
+    {
+        "test-name": "oidcc-codereuse-30seconds",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Attempting reuse of authorization code",
+        "condition": "CheckErrorFromTokenEndpointResponseErrorInvalidGrant",
+        "expected-result": "failure",
+        "comment": "moidc is stateless: a code is the encoded login itself (CodeState) and nothing is stored, so moidc cannot tell that a code was already exchanged. Detecting reuse would need a store of used codes."
+    },
+    {
+        "test-name": "oidcc-codereuse-30seconds",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Attempting reuse of authorization code",
+        "condition": "ValidateErrorFromTokenEndpointResponseError",
+        "expected-result": "failure",
+        "comment": "moidc is stateless: a code is the encoded login itself (CodeState) and nothing is stored, so moidc cannot tell that a code was already exchanged. Detecting reuse would need a store of used codes."
+    },
+    {
+        "test-name": "oidcc-codereuse-30seconds",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Testing if access token was revoked after authorization code reuse (the AS 'should' have revoked the access token)",
+        "condition": "EnsureHttpStatusCodeIs4xx",
+        "expected-result": "warning",
+        "comment": "moidc is stateless: it can neither notice the code reuse nor revoke the access tokens already issued for that code, since access tokens are self-contained too."
+    },
+    {
+        "test-name": "oidcc-ensure-registered-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "UnexpectedHttpRequestReceived",
+        "expected-result": "failure",
+        "comment": "moidc does no client checks, by design: any client_id is accepted with any redirect_uri, so it redirects to an unregistered redirect_uri instead of showing an error page. This is part of moidc having no security."
+    },
+    {
+        "test-name": "oidcc-ensure-registered-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "WebRunner",
+        "expected-result": "failure",
+        "comment": "moidc does no client checks, by design: any client_id is accepted with any redirect_uri, so it redirects to an unregistered redirect_uri instead of showing an error page. This is part of moidc having no security."
+    },
+    {
+        "test-name": "oidcc-ensure-registered-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "oidcc-ensure-registered-redirect-uri",
+        "expected-result": "failure",
+        "comment": "moidc does no client checks, by design: any client_id is accepted with any redirect_uri, so it redirects to an unregistered redirect_uri instead of showing an error page. This is part of moidc having no security."
+    },
+    {
+        "test-name": "oidcc-ensure-request-object-with-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "UnexpectedHttpRequestReceived",
+        "expected-result": "failure",
+        "comment": "The query string carries an invalid redirect_uri and the request object a valid one. moidc doesn't support request objects and does no redirect_uri checks (no security, by design), so it redirects to the invalid one instead of showing an error page."
+    },
+    {
+        "test-name": "oidcc-ensure-request-object-with-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "WebRunner",
+        "expected-result": "failure",
+        "comment": "The query string carries an invalid redirect_uri and the request object a valid one. moidc doesn't support request objects and does no redirect_uri checks (no security, by design), so it redirects to the invalid one instead of showing an error page."
+    },
+    {
+        "test-name": "oidcc-ensure-request-object-with-redirect-uri",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "oidcc-ensure-request-object-with-redirect-uri",
+        "expected-result": "failure",
+        "comment": "The query string carries an invalid redirect_uri and the request object a valid one. moidc doesn't support request objects and does no redirect_uri checks (no security, by design), so it redirects to the invalid one instead of showing an error page."
+    },
+    {
+        "test-name": "oidcc-server",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "EnsureIdTokenDoesNotContainNonRequestedClaims",
+        "expected-result": "warning",
+        "comment": "Deliberate: moidc always puts email, email_verified, preferred_username and groups in the ID token, whatever the scope, because apps using moidc in development read them from there."
+    },
+    {
+        "test-name": "oidcc-scope-email",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Verify authorization endpoint response",
+        "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+        "expected-result": "warning",
+        "comment": "Deliberate: moidc always puts email, email_verified, preferred_username and groups in the ID token, whatever the scope, because apps using moidc in development read them from there."
+    },
+    {
+        "test-name": "oidcc-alternate-happy-flow",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Verify authorization endpoint response",
+        "condition": "EnsureIdTokenDoesNotContainEmailForScopeEmail",
+        "expected-result": "warning",
+        "comment": "Deliberate: moidc always puts email, email_verified, preferred_username and groups in the ID token, whatever the scope, because apps using moidc in development read them from there."
+    },
+    {
+        "test-name": "oidcc-scope-profile",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "VerifyScopesReturnedInUserInfoClaims",
+        "expected-result": "warning",
+        "comment": "moidc only knows a user's email, so of the profile claims it can return only preferred_username."
+    },
+    {
+        "test-name": "oidcc-claims-essential",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "",
+        "condition": "EnsureUserInfoContainsName",
+        "expected-result": "warning",
+        "comment": "moidc only knows a user's email, so it has no name to return."
+    },
+    {
+        "test-name": "oidcc-ensure-request-with-acr-values-succeeds",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "current-block": "Verify authorization endpoint response",
+        "condition": "ValidateIdTokenACRClaimAgainstAcrValuesRequest",
+        "expected-result": "warning",
+        "comment": "moidc has no authentication levels (there is no real authentication), so it returns no acr claim."
+    }
+]
