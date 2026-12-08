@@ -1,0 +1,65 @@
+# Runs the OpenID Foundation conformance suite next to moidc. Start it with ./run.sh.
+#
+# Everything shares one network: the suite reaches moidc at http://moidc:3000, and the network
+# alias on nginx lets the suite (and the headless browser inside it) reach its own public
+# hostname, localhost.emobix.co.uk, which public DNS resolves to 127.0.0.1.
+name: moidc-conformance
+
+services:
+  mongodb:
+    image: mongo:6.0.13
+
+  server:
+    image: registry.gitlab.com/openid/conformance-suite:${SUITE_TAG:-release-v5.3.5}
+    environment:
+      BASE_URL: https://localhost.emobix.co.uk:8443
+      BASE_MTLS_URL: https://localhost.emobix.co.uk:8444
+      MONGODB_HOST: mongodb
+      # The dev profile turns off the suite's own login, so the runner needs no API token.
+      SPRING_PROFILES_ACTIVE: dev
+      OIDC_GOOGLE_CLIENTID: unused
+      OIDC_GOOGLE_SECRET: unused
+      OIDC_GITLAB_CLIENTID: unused
+      OIDC_GITLAB_SECRET: unused
+    depends_on:
+      - mongodb
+
+  nginx:
+    image: registry.gitlab.com/openid/conformance-suite/nginx:${SUITE_TAG:-release-v5.3.5}
+    ports:
+      # Published so you can browse the results at https://localhost.emobix.co.uk:8443
+      - "8443:8443"
+    networks:
+      default:
+        aliases:
+          - localhost.emobix.co.uk
+    depends_on:
+      - server
+
+  moidc:
+    build:
+      context: ..
+    environment:
+      MOIDC_PORT: "3000"
+      MOIDC_BASE_URL: http://moidc:3000
+      MOIDC_ALLOW_SETTING_EDITS: "false"
+
+  runner:
+    image: python:3.13-slim
+    profiles: [runner]
+    working_dir: /suite/scripts
+    environment:
+      CONFORMANCE_SERVER: https://localhost.emobix.co.uk:8443/
+      CONFORMANCE_SERVER_MTLS: https://localhost.emobix.co.uk:8444/
+      CONFORMANCE_DEV_MODE: "1"
+      # The runner aborts after this many modules in a row fail to finish; raise it to see
+      # every module's result anyway.
+      CONFORMANCE_MAX_CONSECUTIVE_FAILURES: ${CONFORMANCE_MAX_CONSECUTIVE_FAILURES:-3}
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_ROOT_USER_ACTION: ignore
+    volumes:
+      - ./.suite:/suite:ro
+      - .:/conformance
+    depends_on:
+      - nginx
+      - moidc

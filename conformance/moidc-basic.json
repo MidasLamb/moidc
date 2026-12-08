@@ -1,0 +1,154 @@
+{
+    "alias": "moidc",
+    "description": "moidc against the Basic OP certification plan",
+    "server": {
+        "discoveryUrl": "http://moidc:3000/.well-known/openid-configuration"
+    },
+    "client": {
+        "client_id": "conformance-client-1",
+        "client_secret": "conformance-secret-1"
+    },
+    "client2": {
+        "client_id": "conformance-client-2",
+        "client_secret": "conformance-secret-2"
+    },
+    "client_secret_post": {
+        "client_id": "conformance-client-post",
+        "client_secret": "conformance-secret-post"
+    },
+    "browser": [
+        {
+            "match": "http://moidc:3000/authorize*",
+            "tasks": [
+                {
+                    "task": "Log in",
+                    "optional": true,
+                    "match": "http://moidc:3000/form*",
+                    "commands": [
+                        [
+                            "text",
+                            "id",
+                            "login_hint",
+                            "alice@example.com"
+                        ],
+                        [
+                            "click",
+                            "css",
+                            "button[type=submit]"
+                        ]
+                    ]
+                },
+                {
+                    "task": "Verify complete",
+                    "match": "*/test/a/moidc/callback*",
+                    "commands": [
+                        [
+                            "wait",
+                            "id",
+                            "submission_complete",
+                            10
+                        ]
+                    ]
+                }
+            ]
+        }
+    ],
+    "override": {
+        "oidcc-prompt-login": {
+            "browser": [
+                {
+                    "comment": "the second login page is the evidence for prompt=login",
+                    "match": "http://moidc:3000/authorize*",
+                    "tasks": [
+                        {
+                            "task": "Log in",
+                            "optional": true,
+                            "match": "http://moidc:3000/form*",
+                            "commands": [
+                                [
+                                    "wait",
+                                    "xpath",
+                                    "//*",
+                                    10,
+                                    "Sign in",
+                                    "update-image-placeholder-optional"
+                                ],
+                                [
+                                    "text",
+                                    "id",
+                                    "login_hint",
+                                    "alice@example.com"
+                                ],
+                                [
+                                    "click",
+                                    "css",
+                                    "button[type=submit]"
+                                ]
+                            ]
+                        },
+                        {
+                            "task": "Verify complete",
+                            "match": "*/test/a/moidc/callback*",
+                            "commands": [
+                                [
+                                    "wait",
+                                    "id",
+                                    "submission_complete",
+                                    10
+                                ]
+                            ]
+                        }
+                    ]
+                }
+            ]
+        },
+        "oidcc-max-age-1": {
+            "browser": [
+                {
+                    "comment": "the second login page is the evidence for max_age=1",
+                    "match": "http://moidc:3000/authorize*",
+                    "tasks": [
+                        {
+                            "task": "Log in",
+                            "optional": true,
+                            "match": "http://moidc:3000/form*",
+                            "commands": [
+                                [
+                                    "wait",
+                                    "xpath",
+                                    "//*",
+                                    10,
+                                    "Sign in",
+                                    "update-image-placeholder-optional"
+                                ],
+                                [
+                                    "text",
+                                    "id",
+                                    "login_hint",
+                                    "alice@example.com"
+                                ],
+                                [
+                                    "click",
+                                    "css",
+                                    "button[type=submit]"
+                                ]
+                            ]
+                        },
+                        {
+                            "task": "Verify complete",
+                            "match": "*/test/a/moidc/callback*",
+                            "commands": [
+                                [
+                                    "wait",
+                                    "id",
+                                    "submission_complete",
+                                    10
+                                ]
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

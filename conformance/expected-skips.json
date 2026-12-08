@@ -1,0 +1,32 @@
+[
+    {
+        "test-name": "oidcc-scope-address",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "comment": "moidc has no address or phone data, so it doesn't advertise those scopes and the suite skips the test."
+    },
+    {
+        "test-name": "oidcc-scope-phone",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "comment": "moidc has no address or phone data, so it doesn't advertise those scopes and the suite skips the test."
+    },
+    {
+        "test-name": "oidcc-scope-all",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "comment": "moidc has no address or phone data, so it doesn't advertise those scopes and the suite skips the test."
+    },
+    {
+        "test-name": "oidcc-unsigned-request-object-supported-correctly-or-rejected-as-unsupported",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "comment": "moidc rejects request objects with request_not_supported, which the suite accepts by skipping the test."
+    },
+    {
+        "test-name": "oidcc-refresh-token",
+        "variant": "*",
+        "configuration-filename": "*moidc-basic.json",
+        "comment": "moidc doesn't issue refresh tokens: a client logs in again instead."
+    }
+]

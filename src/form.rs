@@ -6,7 +6,7 @@ use topcoat::{
     view::{View, view},
 };
 
-use crate::{AuthorizeQuery, State};
+use crate::{State, authorize::AuthorizeQuery};
 
 const FORM_CSS: &str = include_str!("form.css");
 
@@ -16,7 +16,7 @@ async fn form(cx: &Cx) -> topcoat::Result<impl View> {
     let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
 
     let action = state.base_url().await.join("authorize").unwrap();
-    let client_id = auth.client_id.clone();
+    let client_id = auth.client_id.clone().unwrap_or_default();
     let hidden_fields = auth.into_hashmap();
 
     Ok(view! {
