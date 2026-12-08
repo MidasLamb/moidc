@@ -1,0 +1,32 @@
+:root { color-scheme: light dark; --accent: #4f46e5; }
+* { box-sizing: border-box; }
+body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: light-dark(#f4f4f7, #16161a); color: light-dark(#1f1f24, #e8e8ec);
+}
+.card {
+    width: min(100% - 2rem, 24rem); padding: 2rem;
+    background: light-dark(#fff, #222228); border-radius: 12px;
+    box-shadow: 0 4px 24px rgb(0 0 0 / 0.08);
+}
+h1 { margin: 0; font-size: 1.5rem; }
+.subtitle { margin: 0.25rem 0 1.5rem; color: light-dark(#666, #a0a0a8); }
+label { display: block; font-weight: 600; margin-bottom: 0.4rem; }
+input[type=email] {
+    width: 100%; padding: 0.65rem 0.75rem; font: inherit;
+    border: 1px solid light-dark(#ccc, #44444c); border-radius: 8px;
+    background: light-dark(#fff, #18181c); color: inherit;
+}
+input[type=email]:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.hint { font-size: 0.85rem; color: light-dark(#666, #a0a0a8); margin: 0.5rem 0 1.25rem; }
+button {
+    width: 100%; padding: 0.7rem; font: inherit; font-weight: 600; cursor: pointer;
+    color: #fff; background: var(--accent); border: 0; border-radius: 8px;
+}
+button:hover { filter: brightness(1.1); }
+.warning {
+    margin: 1.5rem 0 0; font-size: 0.8rem; text-align: center;
+    color: light-dark(#8a5a00, #e0b050);
+}
+code { font-size: 0.9em; }

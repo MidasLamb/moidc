@@ -2,7 +2,6 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use std::future::Future;
 use std::{collections::HashMap, sync::Arc};
 use topcoat::router::RouterBuilderDiscoverExt;
 use topcoat::router::tower::TowerLayer;
@@ -26,13 +25,13 @@ use topcoat::{
         Router, StatusCode,
         content::{Form, Json},
         error::{SeeOther, see_other},
-        page, query_params, route,
+        query_params, route,
     },
-    view::{View, view},
 };
 
 use crate::settings::PerUserSettings;
 
+mod form;
 pub mod settings;
 
 struct InnerState {
@@ -114,40 +113,6 @@ async fn set_settings(
     Ok(StatusCode::OK)
 }
 
-#[page("/form")]
-async fn form(cx: &Cx) -> topcoat::Result<impl View> {
-    let state: &State = app_context(cx);
-    let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
-
-    let action = state.base_url().await.join("authorize").unwrap();
-    let mut hidden_keys = String::new();
-    for (k, v) in auth.into_hashmap() {
-        hidden_keys.push_str(&format!(
-            r#"
-             <div class="form-example">
-                <input type="text" name="{k}" id="{k}" value="{v}" />
-              </div>
-        "#
-        ))
-    }
-
-    Ok(view! {
-        <form action=(action.to_string()) method="get">
-             <div class="form-example">
-                <label for="login_hint">"Enter the login_hint (email):"</label>
-                <input type="email" name="login_hint" id="login_hint" required="true" />
-              </div>
-              <div style="display:none">
-                  (hidden_keys)
-              </div>
-              <div class="form-example">
-                <input type="submit" value="Subscribe!" />
-              </div>
-        </form>
-
-    })
-}
-
 #[route(POST "/token")]
 async fn token_handler(cx: &Cx, f: Form<TokenRequest>) -> topcoat::Result<Json<MyTokenResponse>> {
     let state: &State = app_context(cx);
@@ -199,6 +164,24 @@ type MyIdToken = IdToken<
 >;
 type MyTokenResponse = StandardTokenResponse<MyIdTokenFields, CoreTokenType>;
 
+/// Namespace for deriving subject identifiers. Don't change it: that would change every `sub`.
+const SUBJECT_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6d6f_6964_632d_5375_6273_6a65_6374_4e53);
+
+/// Derive a stable subject identifier from the user's email.
+///
+/// Pass the email with any `+...` suffix already stripped (the same value as the `email` claim),
+/// so `alice+g.admins@example.com` and `alice@example.com` are the same user and differ only in
+/// groups. The email is trimmed and lowercased first, then hashed into a UUIDv5.
+fn stable_subject(email: &str) -> SubjectIdentifier {
+    let normalized = email.trim().to_lowercase();
+    SubjectIdentifier::new(
+        uuid::Uuid::new_v5(&SUBJECT_NAMESPACE, normalized.as_bytes())
+            .as_hyphenated()
+            .to_string(),
+    )
+}
+
 #[tracing::instrument(skip(state))]
 async fn token_handler_int(
     state: &State,
@@ -237,12 +220,9 @@ async fn token_handler_int(
         vec![Audience::new(code_state.client_id)],
         Utc::now() + Duration::seconds(300),
         Utc::now(),
-        StandardClaims::new(SubjectIdentifier::new(
-            // TODO: Make this some hash of the username? That way it's constant for the user
-            uuid::Uuid::new_v4().as_hyphenated().to_string(),
-        ))
-        .set_email(Some(EndUserEmail::new(reconstructed_email)))
-        .set_email_verified(Some(true)),
+        StandardClaims::new(stable_subject(&reconstructed_email))
+            .set_email(Some(EndUserEmail::new(reconstructed_email)))
+            .set_email_verified(Some(true)),
         MyAdditionalClaims { groups },
     );
 
@@ -398,7 +378,8 @@ async fn inner_well_known_openid_configuration(
             // Recommended: support the code flow.
             ResponseTypes::new(vec![CoreResponseType::Code]),
         ],
-        vec![CoreSubjectIdentifierType::Pairwise],
+        // `sub` is the same for every client (see `stable_subject`), so it's a public identifier.
+        vec![CoreSubjectIdentifierType::Public],
         // Support the RS256 signature algorithm.
         vec![CoreJwsSigningAlgorithm::RsaSsaPssSha256],
         EmptyAdditionalProviderMetadata {},
@@ -407,4 +388,17 @@ async fn inner_well_known_openid_configuration(
     .set_token_endpoint(Some(TokenUrl::from_url(base_url.join("token")?)));
 
     Ok(Json(provider_metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stable_subject;
+
+    #[test]
+    fn subject_is_stable_and_normalized() {
+        let a = stable_subject("alice@example.com");
+        assert_eq!(a, stable_subject("alice@example.com"));
+        assert_eq!(a, stable_subject("  Alice@Example.COM "));
+        assert_ne!(a, stable_subject("bob@example.com"));
+    }
 }

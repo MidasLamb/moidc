@@ -29,8 +29,10 @@
         rustToolchain = pkgs.pkgsBuildHost.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
         craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
         pemFilter = path: _type: builtins.match ".*pem$" path != null;
+        # The login page's stylesheet is pulled in with `include_str!`.
+        cssFilter = path: _type: builtins.match ".*css$" path != null;
         pemOrCargo = path: type:
-          (pemFilter path type) || (craneLib.filterCargoSources path type);
+          (pemFilter path type) || (cssFilter path type) || (craneLib.filterCargoSources path type);
         #src = craneLib.cleanCargoSource ./.;
         src = pkgs.lib.cleanSourceWith {
           src = ./.;

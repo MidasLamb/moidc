@@ -20,7 +20,7 @@ topcoat = { version = "0.10.0", features = [ "discover", "tower" ] }
 tower-http = { version = "0.5.1", features = ["tracing", "trace"] }
 tracing = "0.1.40"
 tracing-subscriber = "0.3.18"
-uuid = { version = "1.7.0", features = ["v4"] }
+uuid = { version = "1.7.0", features = ["v5"] }
 
 [dev-dependencies]
 reqwest = { version = "0.11.24", default-features = false, features = ["rustls-tls"] }
