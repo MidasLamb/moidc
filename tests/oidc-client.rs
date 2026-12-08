@@ -1,10 +1,13 @@
 use std::{collections::HashMap, sync::Arc};
 
-use axum::{extract::Query, routing::get, Extension, Router};
 use moidc::{generate_router, settings::Settings};
 use openidconnect::url;
-use rand::{distributions::DistString, Rng};
+use rand::{Rng, distributions::DistString};
 use serde::Deserialize;
+use topcoat::{
+    context::{Cx, app_context},
+    router::{query_params, route},
+};
 
 #[tokio::test]
 async fn test_client() -> anyhow::Result<()> {
@@ -26,10 +29,13 @@ async fn test_client() -> anyhow::Result<()> {
     .await;
 
     tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        topcoat::serve_until(listener, app, std::future::pending())
+            .await
+            .unwrap();
     });
 
-    #[derive(Debug, Deserialize)]
+    #[query_params]
+    #[derive(Debug, Clone)]
     struct CodeQuery {
         code: String,
     }
@@ -40,19 +46,23 @@ async fn test_client() -> anyhow::Result<()> {
     let our_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let our_addr = our_listener.local_addr().unwrap();
 
-    async fn handle_it(
-        Extension(tx): Extension<Arc<tokio::sync::mpsc::UnboundedSender<CodeQuery>>>,
-        Query(code_query): Query<CodeQuery>,
-    ) {
+    #[route(GET "/")]
+    async fn handle_it(cx: &Cx) -> topcoat::Result<()> {
+        let tx: &Arc<tokio::sync::mpsc::UnboundedSender<CodeQuery>> = app_context(cx);
+        let code_query = query_params::<CodeQuery>(cx).unwrap().clone();
         tracing::warn!("RECEIVED!");
         tx.send(code_query).unwrap();
+        Ok(())
     }
 
-    let router = Router::new()
-        .route("/", get(handle_it))
-        .layer(Extension(Arc::new(tx)));
+    let router = topcoat::router::Router::builder()
+        .route(handle_it)
+        .app_context(Arc::new(tx))
+        .build();
     tokio::spawn(async move {
-        axum::serve(our_listener, router).await.unwrap();
+        topcoat::serve_until(our_listener, router, std::future::pending())
+            .await
+            .unwrap();
     });
 
     use anyhow::anyhow;

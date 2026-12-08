@@ -21,8 +21,7 @@ async fn main() {
         .await
         .unwrap();
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+    topcoat::serve_until(listener, app, shutdown_signal())
         .await
         .unwrap();
 }

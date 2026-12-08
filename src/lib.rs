@@ -1,30 +1,35 @@
-use std::{collections::HashMap, sync::Arc};
-
-use axum::{
-    extract::Query,
-    http::StatusCode,
-    response::{Html, IntoResponse, Redirect},
-    routing::{get, post},
-    Form, Json, Router,
-};
+use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use std::future::Future;
+use std::{collections::HashMap, sync::Arc};
+use topcoat::router::RouterBuilderDiscoverExt;
+use topcoat::router::tower::TowerLayer;
 
 use chrono::{Duration, Utc};
 use openidconnect::{
+    AccessToken, Audience, AuthUrl, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
+    EndUserEmail, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeySetUrl, Nonce,
+    ResponseTypes, StandardClaims, StandardTokenResponse, SubjectIdentifier, TokenUrl,
     core::{
         CoreGenderClaim, CoreJsonWebKey, CoreJsonWebKeySet, CoreJsonWebKeyType,
         CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
         CoreResponseType, CoreRsaPrivateSigningKey, CoreSubjectIdentifierType, CoreTokenType,
     },
-    AccessToken, Audience, AuthUrl, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
-    EndUserEmail, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeySetUrl, Nonce,
-    ResponseTypes, StandardClaims, StandardTokenResponse, SubjectIdentifier, TokenUrl,
 };
-use serde::{ser::SerializeMap, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeMap};
 use tokio::sync::Mutex;
+use topcoat::{
+    context::{Cx, app_context},
+    router::{
+        Router, StatusCode,
+        content::{Form, Json},
+        error::{SeeOther, see_other},
+        page, query_params, route,
+    },
+    view::{View, view},
+};
 
 use crate::settings::PerUserSettings;
 
@@ -81,18 +86,11 @@ pub async fn generate_router(settings: settings::Settings) -> Router {
         rsa_private_key,
     })));
 
-    Router::new()
-        .route("/settings", post(set_settings))
-        .route("/form", get(form))
-        .route("/authorize", get(authorize))
-        .route("/token", post(token_handler))
-        .route("/.well-known/jwks", get(jwks))
-        .route(
-            "/.well-known/openid-configuration",
-            get(well_known_openid_configuration),
-        )
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+    Router::builder()
+        .app_context(state)
+        .discover()
+        .layer(TowerLayer::new(TraceLayer::new_for_http()))
+        .build()
 }
 
 #[derive(Deserialize)]
@@ -100,24 +98,27 @@ struct SetSettings {
     base_url: Option<openidconnect::url::Url>,
 }
 
+#[route(POST "/settings")]
 async fn set_settings(
-    axum::extract::State(state): axum::extract::State<State>,
-    axum::Json(set_settings): axum::Json<SetSettings>,
-) -> StatusCode {
+    cx: &Cx,
+    topcoat::router::content::Json(set_settings): topcoat::router::content::Json<SetSettings>,
+) -> topcoat::Result<StatusCode> {
+    let state: &State = app_context(cx);
     if !state.allow_setting_edits().await {
-        return StatusCode::FORBIDDEN;
+        return Ok(StatusCode::FORBIDDEN);
     }
 
     if let Some(base_url) = set_settings.base_url {
         state.set_base_url(base_url).await
     }
-    StatusCode::OK
+    Ok(StatusCode::OK)
 }
 
-async fn form(
-    Query(auth): Query<AuthorizeQuery>,
-    axum::extract::State(state): axum::extract::State<State>,
-) -> Html<String> {
+#[page("/form")]
+async fn form(cx: &Cx) -> topcoat::Result<impl View> {
+    let state: &State = app_context(cx);
+    let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
+
     let action = state.base_url().await.join("authorize").unwrap();
     let mut hidden_keys = String::new();
     for (k, v) in auth.into_hashmap() {
@@ -129,32 +130,29 @@ async fn form(
         "#
         ))
     }
-    let body = format!(
-        r#"
-        <form action="{action}", method="get">
+
+    Ok(view! {
+        <form action=(action.to_string()) method="get">
              <div class="form-example">
-                <label for="login_hint">Enter the login_hint (email): </label>
-                <input type="email" name="login_hint" id="login_hint" required />
+                <label for="login_hint">"Enter the login_hint (email):"</label>
+                <input type="email" name="login_hint" id="login_hint" required="true" />
               </div>
               <div style="display:none">
-                {hidden_keys} 
+                  (hidden_keys)
               </div>
               <div class="form-example">
                 <input type="submit" value="Subscribe!" />
               </div>
         </form>
-    "#
-    );
 
-    Html(body)
+    })
 }
 
-#[axum::debug_handler]
-async fn token_handler(
-    axum::extract::State(state): axum::extract::State<State>,
-    f: Form<TokenRequest>,
-) -> Json<MyTokenResponse> {
-    token_handler_int(&state, f).await.unwrap()
+#[route(POST "/token")]
+async fn token_handler(cx: &Cx, f: Form<TokenRequest>) -> topcoat::Result<Json<MyTokenResponse>> {
+    let state: &State = app_context(cx);
+
+    Ok(token_handler_int(state, f).await.unwrap())
 }
 
 #[derive(Debug, Deserialize)]
@@ -270,7 +268,8 @@ async fn token_handler_int(
     Ok(Json(token_response))
 }
 
-#[derive(Deserialize, Debug)]
+#[query_params(error = bad_request)]
+#[derive(Debug, Clone)]
 struct AuthorizeQuery {
     response_type: String,
     client_id: String,
@@ -328,11 +327,11 @@ impl CodeState {
     }
 }
 
-#[tracing::instrument(skip(state))]
-async fn authorize(
-    axum::extract::State(state): axum::extract::State<State>,
-    Query(auth): Query<AuthorizeQuery>,
-) -> Redirect {
+#[tracing::instrument(skip_all)]
+#[route(GET "/authorize")]
+async fn authorize(cx: &Cx) -> topcoat::Result<SeeOther> {
+    let state: &State = app_context(cx);
+    let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
     // Do something and redirect back, with a code!
     // In order to be stateless, we must pass some state along here, so we can
     // give a proper response once they call to exchange the token for proper idtoken etc.
@@ -349,7 +348,7 @@ async fn authorize(
         for (k, v) in hm {
             url.query_pairs_mut().append_pair(k, &v);
         }
-        return Redirect::to(url.as_str());
+        return Ok(see_other(url));
     };
     let code = CodeState {
         nonce: auth.nonce,
@@ -357,13 +356,15 @@ async fn authorize(
         client_id: auth.client_id,
     }
     .to_url_query_parameter();
-    Redirect::to(&format!(
+    Ok(see_other(format!(
         "{}?state={}&code={}&session_state=1234",
         auth.redirect_uri, auth.state, code
-    ))
+    )))
 }
 
-async fn jwks(axum::extract::State(state): axum::extract::State<State>) -> Json<CoreJsonWebKeySet> {
+#[route(GET "/.well-known/jwks")]
+async fn jwks(cx: &Cx) -> topcoat::Result<Json<CoreJsonWebKeySet>> {
+    let state: &State = app_context(cx);
     let rsa_private = state.rsa_private_key().await;
 
     let key = CoreJsonWebKey::new_rsa(
@@ -374,14 +375,15 @@ async fn jwks(axum::extract::State(state): axum::extract::State<State>) -> Json<
 
     let jwks = CoreJsonWebKeySet::new(vec![key]);
 
-    Json(jwks)
+    Ok(Json(jwks))
 }
 
-async fn well_known_openid_configuration(
-    axum::extract::State(state): axum::extract::State<State>,
-) -> Json<CoreProviderMetadata> {
-    inner_well_known_openid_configuration(&state).await.unwrap()
+#[route(GET "/.well-known/openid-configuration")]
+async fn well_known_openid_configuration(cx: &Cx) -> topcoat::Result<Json<CoreProviderMetadata>> {
+    let state: &State = app_context(cx);
+    Ok(inner_well_known_openid_configuration(state).await.unwrap())
 }
+
 async fn inner_well_known_openid_configuration(
     state: &State,
 ) -> anyhow::Result<Json<CoreProviderMetadata>> {
