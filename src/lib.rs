@@ -1,33 +1,37 @@
-use std::{collections::HashMap, sync::Arc};
-
-use axum::{
-    extract::Query,
-    http::StatusCode,
-    response::{Html, IntoResponse, Redirect},
-    routing::{get, post},
-    Form, Json, Router,
-};
+use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::traits::PublicKeyParts;
-use rsa::RsaPrivateKey;
+use std::{collections::HashMap, sync::Arc};
+use topcoat::router::RouterBuilderDiscoverExt;
+use topcoat::router::tower::TowerLayer;
 
 use chrono::{Duration, Utc};
 use openidconnect::{
+    AccessToken, Audience, AuthUrl, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
+    EndUserEmail, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeySetUrl, Nonce,
+    ResponseTypes, StandardClaims, StandardTokenResponse, SubjectIdentifier, TokenUrl,
     core::{
         CoreGenderClaim, CoreJsonWebKey, CoreJsonWebKeySet, CoreJsonWebKeyType,
         CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata,
         CoreResponseType, CoreRsaPrivateSigningKey, CoreSubjectIdentifierType, CoreTokenType,
     },
-    AccessToken, Audience, AuthUrl, EmptyAdditionalProviderMetadata, EmptyExtraTokenFields,
-    EndUserEmail, IdToken, IdTokenClaims, IdTokenFields, IssuerUrl, JsonWebKeySetUrl, Nonce,
-    ResponseTypes, StandardClaims, StandardTokenResponse, SubjectIdentifier, TokenUrl,
 };
-use serde::{ser::SerializeMap, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeMap};
 use tokio::sync::Mutex;
+use topcoat::{
+    context::{Cx, app_context},
+    router::{
+        Router, StatusCode,
+        content::{Form, Json},
+        error::{SeeOther, see_other},
+        query_params, route,
+    },
+};
 
 use crate::settings::PerUserSettings;
 
+mod form;
 pub mod settings;
 
 struct InnerState {
@@ -81,18 +85,11 @@ pub async fn generate_router(settings: settings::Settings) -> Router {
         rsa_private_key,
     })));
 
-    Router::new()
-        .route("/settings", post(set_settings))
-        .route("/form", get(form))
-        .route("/authorize", get(authorize))
-        .route("/token", post(token_handler))
-        .route("/.well-known/jwks", get(jwks))
-        .route(
-            "/.well-known/openid-configuration",
-            get(well_known_openid_configuration),
-        )
-        .layer(TraceLayer::new_for_http())
-        .with_state(state)
+    Router::builder()
+        .app_context(state)
+        .discover()
+        .layer(TowerLayer::new(TraceLayer::new_for_http()))
+        .build()
 }
 
 #[derive(Deserialize)]
@@ -100,61 +97,27 @@ struct SetSettings {
     base_url: Option<openidconnect::url::Url>,
 }
 
+#[route(POST "/settings")]
 async fn set_settings(
-    axum::extract::State(state): axum::extract::State<State>,
-    axum::Json(set_settings): axum::Json<SetSettings>,
-) -> StatusCode {
+    cx: &Cx,
+    topcoat::router::content::Json(set_settings): topcoat::router::content::Json<SetSettings>,
+) -> topcoat::Result<StatusCode> {
+    let state: &State = app_context(cx);
     if !state.allow_setting_edits().await {
-        return StatusCode::FORBIDDEN;
+        return Ok(StatusCode::FORBIDDEN);
     }
 
     if let Some(base_url) = set_settings.base_url {
         state.set_base_url(base_url).await
     }
-    StatusCode::OK
+    Ok(StatusCode::OK)
 }
 
-async fn form(
-    Query(auth): Query<AuthorizeQuery>,
-    axum::extract::State(state): axum::extract::State<State>,
-) -> Html<String> {
-    let action = state.base_url().await.join("authorize").unwrap();
-    let mut hidden_keys = String::new();
-    for (k, v) in auth.into_hashmap() {
-        hidden_keys.push_str(&format!(
-            r#"
-             <div class="form-example">
-                <input type="text" name="{k}" id="{k}" value="{v}" />
-              </div>
-        "#
-        ))
-    }
-    let body = format!(
-        r#"
-        <form action="{action}", method="get">
-             <div class="form-example">
-                <label for="login_hint">Enter the login_hint (email): </label>
-                <input type="email" name="login_hint" id="login_hint" required />
-              </div>
-              <div style="display:none">
-                {hidden_keys} 
-              </div>
-              <div class="form-example">
-                <input type="submit" value="Subscribe!" />
-              </div>
-        </form>
-    "#
-    );
+#[route(POST "/token")]
+async fn token_handler(cx: &Cx, f: Form<TokenRequest>) -> topcoat::Result<Json<MyTokenResponse>> {
+    let state: &State = app_context(cx);
 
-    Html(body)
-}
-
-#[axum::debug_handler]
-async fn token_handler(
-    axum::extract::State(state): axum::extract::State<State>,
-    f: Form<TokenRequest>,
-) -> Json<MyTokenResponse> {
-    token_handler_int(&state, f).await.unwrap()
+    Ok(token_handler_int(state, f).await.unwrap())
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +164,24 @@ type MyIdToken = IdToken<
 >;
 type MyTokenResponse = StandardTokenResponse<MyIdTokenFields, CoreTokenType>;
 
+/// Namespace for deriving subject identifiers. Don't change it: that would change every `sub`.
+const SUBJECT_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6d6f_6964_632d_5375_6273_6a65_6374_4e53);
+
+/// Derive a stable subject identifier from the user's email.
+///
+/// Pass the email with any `+...` suffix already stripped (the same value as the `email` claim),
+/// so `alice+g.admins@example.com` and `alice@example.com` are the same user and differ only in
+/// groups. The email is trimmed and lowercased first, then hashed into a UUIDv5.
+fn stable_subject(email: &str) -> SubjectIdentifier {
+    let normalized = email.trim().to_lowercase();
+    SubjectIdentifier::new(
+        uuid::Uuid::new_v5(&SUBJECT_NAMESPACE, normalized.as_bytes())
+            .as_hyphenated()
+            .to_string(),
+    )
+}
+
 #[tracing::instrument(skip(state))]
 async fn token_handler_int(
     state: &State,
@@ -239,12 +220,9 @@ async fn token_handler_int(
         vec![Audience::new(code_state.client_id)],
         Utc::now() + Duration::seconds(300),
         Utc::now(),
-        StandardClaims::new(SubjectIdentifier::new(
-            // TODO: Make this some hash of the username? That way it's constant for the user
-            uuid::Uuid::new_v4().as_hyphenated().to_string(),
-        ))
-        .set_email(Some(EndUserEmail::new(reconstructed_email)))
-        .set_email_verified(Some(true)),
+        StandardClaims::new(stable_subject(&reconstructed_email))
+            .set_email(Some(EndUserEmail::new(reconstructed_email)))
+            .set_email_verified(Some(true)),
         MyAdditionalClaims { groups },
     );
 
@@ -270,7 +248,8 @@ async fn token_handler_int(
     Ok(Json(token_response))
 }
 
-#[derive(Deserialize, Debug)]
+#[query_params(error = bad_request)]
+#[derive(Debug, Clone)]
 struct AuthorizeQuery {
     response_type: String,
     client_id: String,
@@ -328,11 +307,11 @@ impl CodeState {
     }
 }
 
-#[tracing::instrument(skip(state))]
-async fn authorize(
-    axum::extract::State(state): axum::extract::State<State>,
-    Query(auth): Query<AuthorizeQuery>,
-) -> Redirect {
+#[tracing::instrument(skip_all)]
+#[route(GET "/authorize")]
+async fn authorize(cx: &Cx) -> topcoat::Result<SeeOther> {
+    let state: &State = app_context(cx);
+    let auth = query_params::<AuthorizeQuery>(cx).unwrap().clone();
     // Do something and redirect back, with a code!
     // In order to be stateless, we must pass some state along here, so we can
     // give a proper response once they call to exchange the token for proper idtoken etc.
@@ -349,7 +328,7 @@ async fn authorize(
         for (k, v) in hm {
             url.query_pairs_mut().append_pair(k, &v);
         }
-        return Redirect::to(url.as_str());
+        return Ok(see_other(url));
     };
     let code = CodeState {
         nonce: auth.nonce,
@@ -357,13 +336,15 @@ async fn authorize(
         client_id: auth.client_id,
     }
     .to_url_query_parameter();
-    Redirect::to(&format!(
+    Ok(see_other(format!(
         "{}?state={}&code={}&session_state=1234",
         auth.redirect_uri, auth.state, code
-    ))
+    )))
 }
 
-async fn jwks(axum::extract::State(state): axum::extract::State<State>) -> Json<CoreJsonWebKeySet> {
+#[route(GET "/.well-known/jwks")]
+async fn jwks(cx: &Cx) -> topcoat::Result<Json<CoreJsonWebKeySet>> {
+    let state: &State = app_context(cx);
     let rsa_private = state.rsa_private_key().await;
 
     let key = CoreJsonWebKey::new_rsa(
@@ -374,14 +355,15 @@ async fn jwks(axum::extract::State(state): axum::extract::State<State>) -> Json<
 
     let jwks = CoreJsonWebKeySet::new(vec![key]);
 
-    Json(jwks)
+    Ok(Json(jwks))
 }
 
-async fn well_known_openid_configuration(
-    axum::extract::State(state): axum::extract::State<State>,
-) -> Json<CoreProviderMetadata> {
-    inner_well_known_openid_configuration(&state).await.unwrap()
+#[route(GET "/.well-known/openid-configuration")]
+async fn well_known_openid_configuration(cx: &Cx) -> topcoat::Result<Json<CoreProviderMetadata>> {
+    let state: &State = app_context(cx);
+    Ok(inner_well_known_openid_configuration(state).await.unwrap())
 }
+
 async fn inner_well_known_openid_configuration(
     state: &State,
 ) -> anyhow::Result<Json<CoreProviderMetadata>> {
@@ -396,7 +378,8 @@ async fn inner_well_known_openid_configuration(
             // Recommended: support the code flow.
             ResponseTypes::new(vec![CoreResponseType::Code]),
         ],
-        vec![CoreSubjectIdentifierType::Pairwise],
+        // `sub` is the same for every client (see `stable_subject`), so it's a public identifier.
+        vec![CoreSubjectIdentifierType::Public],
         // Support the RS256 signature algorithm.
         vec![CoreJwsSigningAlgorithm::RsaSsaPssSha256],
         EmptyAdditionalProviderMetadata {},
@@ -405,4 +388,17 @@ async fn inner_well_known_openid_configuration(
     .set_token_endpoint(Some(TokenUrl::from_url(base_url.join("token")?)));
 
     Ok(Json(provider_metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stable_subject;
+
+    #[test]
+    fn subject_is_stable_and_normalized() {
+        let a = stable_subject("alice@example.com");
+        assert_eq!(a, stable_subject("alice@example.com"));
+        assert_eq!(a, stable_subject("  Alice@Example.COM "));
+        assert_ne!(a, stable_subject("bob@example.com"));
+    }
 }

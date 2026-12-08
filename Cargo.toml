@@ -1,13 +1,12 @@
 [package]
 name = "moidc"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
 anyhow = "1.0.79"
-axum = { version = "0.8.4", features = ["macros"] }
 base64 = "0.21.7"
 chrono = { version = "0.4.34", features = ["serde"] }
 config = "0.14.0"
@@ -17,10 +16,11 @@ rsa = { version = "0.9.6", features = ["pem"] }
 serde = { version = "1.0.196", features = ["derive"] }
 serde_json = "1.0.113"
 tokio = { version = "1.36.0", features = ["full"] }
+topcoat = { version = "0.10.0", features = [ "discover", "tower" ] }
 tower-http = { version = "0.5.1", features = ["tracing", "trace"] }
 tracing = "0.1.40"
 tracing-subscriber = "0.3.18"
-uuid = { version = "1.7.0", features = ["v4"] }
+uuid = { version = "1.7.0", features = ["v5"] }
 
 [dev-dependencies]
 reqwest = { version = "0.11.24", default-features = false, features = ["rustls-tls"] }
