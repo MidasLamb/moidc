@@ -53,6 +53,31 @@ services:
       - MOIDC_PORT=3000 # The port on which the OIDC server should listen
 ```
 
+### With Nix
+The flake's default package is the `moidc` binary. Builds of `main` for `x86_64-linux` and
+`aarch64-linux` are pushed to the [`moidc` Cachix cache](https://moidc.cachix.org), so you don't have
+to compile it yourself. Enable the cache once per machine:
+
+```sh
+cachix use moidc
+```
+
+or in GitHub Actions, after installing Nix:
+
+```yaml
+- uses: cachix/cachix-action@v16
+  with:
+    name: moidc
+```
+
+Then add moidc to your flake's inputs and use `moidc.packages.${system}.default`:
+
+```nix
+inputs.moidc.url = "github:MidasLamb/moidc";
+```
+
+Don't override moidc's own inputs, for example with `inputs.moidc.inputs.nixpkgs.follows = "nixpkgs"`.
+That produces a different build, which isn't in the cache.
 
 # Conformance testing
 `conformance/run.sh` runs the [OpenID Foundation conformance suite](https://gitlab.com/openid/conformance-suite)'s

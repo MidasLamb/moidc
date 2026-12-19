@@ -1,0 +1,31 @@
+name: Publish to Cachix
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  push:
+    strategy:
+      # A failure on one architecture shouldn't keep the other out of the cache.
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      # Pushes every store path built in the steps below that isn't on cache.nixos.org already.
+      - uses: cachix/cachix-action@v16
+        with:
+          name: moidc
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Build
+        run: nix build .#default --print-build-logs
